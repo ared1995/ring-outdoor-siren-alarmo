@@ -1,12 +1,11 @@
 blueprint:
   name: Ring Alarm Outdoor Siren - Full Ring Behavior (Alarmo + Smoke/CO)
   description: >
-    Replicates native Ring Alarm Outdoor Siren behavior in Z-Wave JS with Alarmo:
-    Burglar alarm (Indicator 13), Smoke/Fire alarm (Indicator 14), Carbon Monoxide
-    alarm (Indicator 15), and optional Ring logo backlight (Indicator 48) during
-    active alarm states. Sends visual indicators before audio so the siren sound
-    is not interrupted.
+    Controls the Ring Outdoor Siren through Z-Wave JS. For each alarm type,
+    sound and strobo are sent together in one Indicator Set command so that
+    activating one does not cancel the other. Optionally controls the Ring logo.
   domain: automation
+
   input:
     siren_device:
       name: Ring Outdoor Siren
@@ -14,21 +13,24 @@ blueprint:
       selector:
         device:
           integration: zwave_js
+
     alarm:
       name: Alarm Control Panel (Alarmo)
       description: Select the Alarmo entity used for intrusion alarm and general disarming.
       selector:
         entity:
           domain: alarm_control_panel
+
     alarm_volume:
       name: Siren volume (1 - 100)
-      description: Sound level sent to the Indicator channels (property_key 9).
-      default: 100
+      description: Sound level sent with the combined Indicator command (property 9).
+      default: 1
       selector:
         number:
           min: 1
           max: 100
           mode: slider
+
     logo_during_alarm:
       name: Ring logo illuminated during alarm (Optional)
       description: >
@@ -37,21 +39,23 @@ blueprint:
       default: true
       selector:
         boolean:
+
     smoke_sensor:
       name: Smoke / Fire Sensor or Group (Optional)
       description: >
         Select one or more binary_sensor entities (such as a smoke sensor group) to
-        trigger native Smoke/Fire sound and LED pattern (Indicator 14). Leave empty if unused.
+        trigger Smoke/Fire sound and LED pattern (Indicator 14). Leave empty if unused.
       default: []
       selector:
         entity:
           domain: binary_sensor
           multiple: true
+
     co_sensor:
       name: Carbon Monoxide Sensor or Group (Optional)
       description: >
         Select one or more binary_sensor entities (such as a CO sensor group) to
-        trigger native Carbon Monoxide sound and LED pattern (Indicator 15). Leave empty if unused.
+        trigger Carbon Monoxide sound and LED pattern (Indicator 15). Leave empty if unused.
       default: []
       selector:
         entity:
@@ -94,7 +98,7 @@ trigger:
 
 action:
   - choose:
-      # 1. BURGLAR ALARM (Optional Logo 48 -> LEDs 13-1 -> Audio 13-9)
+      # 1. BURGLAR ALARM: optional logo, then light + sound together (Indicator 13).
       - conditions:
           - condition: trigger
             id: burglar_on
@@ -112,30 +116,22 @@ action:
                   property: 48
                   property_key: 1
                   value: 100
-              - delay:
-                  milliseconds: 400
-          - action: zwave_js.set_value
+          - action: zwave_js.invoke_cc_api
             target:
               device_id: !input siren_device
             data:
               command_class: 135
               endpoint: 0
-              property: 13
-              property_key: 1
-              value: 100
-          - delay:
-              milliseconds: 400
-          - action: zwave_js.set_value
-            target:
-              device_id: !input siren_device
-            data:
-              command_class: 135
-              endpoint: 0
-              property: 13
-              property_key: 9
-              value: "{{ volume | int }}"
+              method_name: set
+              parameters:
+                - - indicatorId: 13
+                    propertyId: 1
+                    value: 100
+                  - indicatorId: 13
+                    propertyId: 9
+                    value: "{{ volume | int }}"
 
-      # 2. SMOKE / FIRE ALARM (Optional Logo 48 -> LEDs 14-1 -> Audio 14-9)
+      # 2. SMOKE / FIRE: light + sound together (Indicator 14).
       - conditions:
           - condition: trigger
             id: smoke_on
@@ -153,30 +149,22 @@ action:
                   property: 48
                   property_key: 1
                   value: 100
-              - delay:
-                  milliseconds: 400
-          - action: zwave_js.set_value
+          - action: zwave_js.invoke_cc_api
             target:
               device_id: !input siren_device
             data:
               command_class: 135
               endpoint: 0
-              property: 14
-              property_key: 1
-              value: 100
-          - delay:
-              milliseconds: 400
-          - action: zwave_js.set_value
-            target:
-              device_id: !input siren_device
-            data:
-              command_class: 135
-              endpoint: 0
-              property: 14
-              property_key: 9
-              value: "{{ volume | int }}"
+              method_name: set
+              parameters:
+                - - indicatorId: 14
+                    propertyId: 1
+                    value: 100
+                  - indicatorId: 14
+                    propertyId: 9
+                    value: "{{ volume | int }}"
 
-      # 3. CARBON MONOXIDE ALARM (Optional Logo 48 -> LEDs 15-1 -> Audio 15-9)
+      # 3. CARBON MONOXIDE: light + sound together (Indicator 15).
       - conditions:
           - condition: trigger
             id: co_on
@@ -194,62 +182,48 @@ action:
                   property: 48
                   property_key: 1
                   value: 100
-              - delay:
-                  milliseconds: 400
-          - action: zwave_js.set_value
+          - action: zwave_js.invoke_cc_api
             target:
               device_id: !input siren_device
             data:
               command_class: 135
               endpoint: 0
-              property: 15
-              property_key: 1
-              value: 100
-          - delay:
-              milliseconds: 400
-          - action: zwave_js.set_value
-            target:
-              device_id: !input siren_device
-            data:
-              command_class: 135
-              endpoint: 0
-              property: 15
-              property_key: 9
-              value: "{{ volume | int }}"
+              method_name: set
+              parameters:
+                - - indicatorId: 15
+                    propertyId: 1
+                    value: 100
+                  - indicatorId: 15
+                    propertyId: 9
+                    value: "{{ volume | int }}"
 
-      # 4. TURN OFF SMOKE ONLY (when all smoke sensors return to off)
+      # 4. STOP SMOKE / FIRE only when every selected smoke sensor is clear.
       - conditions:
           - condition: trigger
             id: smoke_off
           - condition: template
-            value_template: "{{ expand(smoke_entities) | selectattr('state', 'eq', 'on') | list | count == 0 }}"
+            value_template: >
+              {{ expand(smoke_entities) | selectattr('state', 'eq', 'on')
+                 | list | count == 0 }}
         sequence:
-          - action: zwave_js.set_value
+          - action: zwave_js.invoke_cc_api
             target:
               device_id: !input siren_device
             data:
               command_class: 135
               endpoint: 0
-              property: 14
-              property_key: 9
-              value: 0
-          - delay:
-              milliseconds: 400
-          - action: zwave_js.set_value
-            target:
-              device_id: !input siren_device
-            data:
-              command_class: 135
-              endpoint: 0
-              property: 14
-              property_key: 1
-              value: 0
+              method_name: set
+              parameters:
+                - - indicatorId: 14
+                    propertyId: 1
+                    value: 0
+                  - indicatorId: 14
+                    propertyId: 9
+                    value: 0
           - if:
               - condition: template
                 value_template: "{{ logo_enabled }}"
             then:
-              - delay:
-                  milliseconds: 400
               - action: zwave_js.set_value
                 target:
                   device_id: !input siren_device
@@ -260,39 +234,33 @@ action:
                   property_key: 1
                   value: 0
 
-      # 5. TURN OFF CO ONLY (when all CO sensors return to off)
+      # 5. STOP CO only when every selected CO sensor is clear.
       - conditions:
           - condition: trigger
             id: co_off
           - condition: template
-            value_template: "{{ expand(co_entities) | selectattr('state', 'eq', 'on') | list | count == 0 }}"
+            value_template: >
+              {{ expand(co_entities) | selectattr('state', 'eq', 'on')
+                 | list | count == 0 }}
         sequence:
-          - action: zwave_js.set_value
+          - action: zwave_js.invoke_cc_api
             target:
               device_id: !input siren_device
             data:
               command_class: 135
               endpoint: 0
-              property: 15
-              property_key: 9
-              value: 0
-          - delay:
-              milliseconds: 400
-          - action: zwave_js.set_value
-            target:
-              device_id: !input siren_device
-            data:
-              command_class: 135
-              endpoint: 0
-              property: 15
-              property_key: 1
-              value: 0
+              method_name: set
+              parameters:
+                - - indicatorId: 15
+                    propertyId: 1
+                    value: 0
+                  - indicatorId: 15
+                    propertyId: 9
+                    value: 0
           - if:
               - condition: template
                 value_template: "{{ logo_enabled }}"
             then:
-              - delay:
-                  milliseconds: 400
               - action: zwave_js.set_value
                 target:
                   device_id: !input siren_device
@@ -303,81 +271,57 @@ action:
                   property_key: 1
                   value: 0
 
-      # 6. GENERAL DISARM / RESET ALL (Audio off first -> LEDs off -> optional Logo 48 off)
+      # 6. DISARM / RESET: stop all three alarm types; logo off if configured.
       - conditions:
           - condition: trigger
             id: all_off
         sequence:
-          - action: zwave_js.set_value
+          - action: zwave_js.invoke_cc_api
             target:
               device_id: !input siren_device
             data:
               command_class: 135
               endpoint: 0
-              property: 13
-              property_key: 9
-              value: 0
-          - delay:
-              milliseconds: 350
-          - action: zwave_js.set_value
+              method_name: set
+              parameters:
+                - - indicatorId: 13
+                    propertyId: 1
+                    value: 0
+                  - indicatorId: 13
+                    propertyId: 9
+                    value: 0
+          - action: zwave_js.invoke_cc_api
             target:
               device_id: !input siren_device
             data:
               command_class: 135
               endpoint: 0
-              property: 13
-              property_key: 1
-              value: 0
-          - delay:
-              milliseconds: 350
-          - action: zwave_js.set_value
+              method_name: set
+              parameters:
+                - - indicatorId: 14
+                    propertyId: 1
+                    value: 0
+                  - indicatorId: 14
+                    propertyId: 9
+                    value: 0
+          - action: zwave_js.invoke_cc_api
             target:
               device_id: !input siren_device
             data:
               command_class: 135
               endpoint: 0
-              property: 14
-              property_key: 9
-              value: 0
-          - delay:
-              milliseconds: 350
-          - action: zwave_js.set_value
-            target:
-              device_id: !input siren_device
-            data:
-              command_class: 135
-              endpoint: 0
-              property: 14
-              property_key: 1
-              value: 0
-          - delay:
-              milliseconds: 350
-          - action: zwave_js.set_value
-            target:
-              device_id: !input siren_device
-            data:
-              command_class: 135
-              endpoint: 0
-              property: 15
-              property_key: 9
-              value: 0
-          - delay:
-              milliseconds: 350
-          - action: zwave_js.set_value
-            target:
-              device_id: !input siren_device
-            data:
-              command_class: 135
-              endpoint: 0
-              property: 15
-              property_key: 1
-              value: 0
+              method_name: set
+              parameters:
+                - - indicatorId: 15
+                    propertyId: 1
+                    value: 0
+                  - indicatorId: 15
+                    propertyId: 9
+                    value: 0
           - if:
               - condition: template
                 value_template: "{{ logo_enabled }}"
             then:
-              - delay:
-                  milliseconds: 350
               - action: zwave_js.set_value
                 target:
                   device_id: !input siren_device
